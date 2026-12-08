@@ -25,6 +25,13 @@ pub fn manifest() -> Value {
              "parameters": {"type": "object", "properties": {
                 "to": {"type": "string", "description": "E.164 digits, no +"},
                 "text": {"type": "string"}}, "required": ["to","text"]}},
+            {"name": "wa_ask", "label": "WhatsApp ask", "preview": "{to}\n{body|firstline}",
+             "description": "Send a WhatsApp message with 1 to 3 tap buttons, to ask the owner to approve a draft. The tap arrives in wa_inbox as `[button] <label> (ask:<id>:<n>)`. Only works within 24 hours of the person's last message to this number; the full draft must already be visible to them (send it with wa_send first), because the body is capped at 1024 characters and is never cut.",
+             "parameters": {"type": "object", "properties": {
+                "to": {"type": "string", "description": "E.164 digits, no +"},
+                "body": {"type": "string", "description": "The question, at most 1024 characters"},
+                "buttons": {"type": "array", "items": {"type": "string"}, "description": "1 to 3 labels, each at most 20 characters"}},
+                "required": ["to","body","buttons"]}},
             {"name": "wa_inbox", "label": "WhatsApp inbox",
              "description": "Read inbound messages the local webhook receiver captured (wa serve).",
              "parameters": {"type": "object", "properties": {
@@ -61,17 +68,18 @@ fn cfg(k: &str, env: &str) -> Option<String> {
         .or_else(|| read_config()[k].as_str().map(str::to_string))
 }
 
-fn send(a: &Value) -> Result<String, String> {
+fn api() -> String {
+    std::env::var("WA_API_BASE")
+        .ok()
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| API.into())
+}
+
+fn post(body: Value) -> Result<String, String> {
     let pid = cfg("phone_number_id", "WA_PHONE_ID")
         .ok_or("no phone_number_id — `whatsapp setup --phone-id N --token T`")?;
     let tok = cfg("token", "WA_TOKEN").ok_or("no WA token")?;
-    let url = format!("{API}/{pid}/messages");
-    let body = json!({
-        "messaging_product": "whatsapp",
-        "to": a["to"].as_str().ok_or("to required")?,
-        "type": "text",
-        "text": {"body": a["text"].as_str().ok_or("text required")?},
-    });
+    let url = format!("{}/{pid}/messages", api());
     match ureq::post(&url)
         .set("Authorization", &format!("Bearer {tok}"))
         .set("Content-Type", "application/json")
@@ -79,15 +87,105 @@ fn send(a: &Value) -> Result<String, String> {
         .send_json(body)
     {
         Ok(_) => Ok("sent".into()),
-        Err(ureq::Error::Status(c, r)) => Err(format!(
-            "HTTP {c}: {}",
-            r.into_string()
-                .unwrap_or_default()
-                .chars()
-                .take(300)
-                .collect::<String>()
-        )),
+        Err(ureq::Error::Status(c, r)) => {
+            let text = r.into_string().unwrap_or_default();
+            let hint = if text.contains("131047") {
+                " — the 24-hour window is closed: this person must message the number first"
+            } else {
+                ""
+            };
+            Err(format!(
+                "HTTP {c}: {}{hint}",
+                text.chars().take(300).collect::<String>()
+            ))
+        }
         Err(e) => Err(e.to_string()),
+    }
+}
+
+fn send(a: &Value) -> Result<String, String> {
+    post(json!({
+        "messaging_product": "whatsapp",
+        "to": a["to"].as_str().ok_or("to required")?,
+        "type": "text",
+        "text": {"body": a["text"].as_str().ok_or("text required")?},
+    }))
+}
+
+fn ask(a: &Value) -> Result<String, String> {
+    let to = a["to"].as_str().ok_or("to required")?;
+    let body = a["body"].as_str().ok_or("body required")?;
+    if body.chars().count() > 1024 {
+        return Err(
+            "body is over 1024 characters; send the full draft with wa_send, then ask a short question"
+                .into(),
+        );
+    }
+    let labels: Vec<&str> = a["buttons"]
+        .as_array()
+        .ok_or("buttons required")?
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    if labels.is_empty() || labels.len() > 3 {
+        return Err("buttons must hold 1 to 3 labels".into());
+    }
+    if let Some(l) = labels.iter().find(|l| l.chars().count() > 20) {
+        return Err(format!("button label over 20 characters: {l}"));
+    }
+    let id = format!(
+        "{:x}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis())
+            .unwrap_or(0)
+    );
+    let buttons: Vec<Value> = labels
+        .iter()
+        .enumerate()
+        .map(
+            |(i, l)| json!({"type": "reply", "reply": {"id": format!("ask:{id}:{i}"), "title": l}}),
+        )
+        .collect();
+    post(json!({
+        "messaging_product": "whatsapp",
+        "to": to,
+        "type": "interactive",
+        "interactive": {
+            "type": "button",
+            "body": {"text": body},
+            "action": {"buttons": buttons},
+        },
+    }))?;
+    Ok(format!(
+        "asked (ask:{id}); the tap arrives in wa_inbox as `[button] <label> (ask:{id}:<n>)`"
+    ))
+}
+
+fn describe(m: &Value) -> String {
+    if let Some(t) = m["text"]["body"].as_str() {
+        return t.to_string();
+    }
+    let reply = &m["interactive"]["button_reply"];
+    let reply = if reply.is_null() {
+        &m["interactive"]["list_reply"]
+    } else {
+        reply
+    };
+    if let Some(title) = reply["title"].as_str() {
+        return format!("[button] {title} ({})", reply["id"].as_str().unwrap_or(""));
+    }
+    if let Some(t) = m["button"]["text"].as_str() {
+        return format!("[button] {t}");
+    }
+    "[non-text]".into()
+}
+
+fn forward(line: &str) {
+    if let Some(url) = cfg("forward", "WA_FORWARD") {
+        let _ = ureq::post(&url)
+            .timeout(std::time::Duration::from_secs(5))
+            .send_string(line);
     }
 }
 
@@ -156,6 +254,7 @@ fn serve(port: u16) -> Result<(), String> {
                 .into(),
         );
     }
+    std::fs::create_dir_all(dir()).map_err(|e| e.to_string())?;
     let l = TcpListener::bind(("0.0.0.0", port)).map_err(|e| e.to_string())?;
     eprintln!("whatsapp webhook on :{port} (signature-verified)");
     for s in l.incoming().flatten() {
@@ -245,13 +344,14 @@ fn serve(port: u16) -> Result<(), String> {
                     .open(inbox_path())
                     .unwrap();
                 for m in msgs {
-                    let _ = writeln!(
-                        f,
+                    let line = format!(
                         "{} ← {}: {}",
                         m["timestamp"].as_str().unwrap_or(""),
                         m["from"].as_str().unwrap_or("?"),
-                        m["text"]["body"].as_str().unwrap_or("[non-text]")
+                        describe(m)
                     );
+                    let _ = writeln!(f, "{line}");
+                    forward(&line);
                 }
             }
             let _ = s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n");
@@ -271,6 +371,7 @@ pub fn cli(argv: &[String]) -> Result<String, String> {
                     "--token" => c["token"] = json!(it.next().ok_or("--token")?),
                     "--verify" => c["verify"] = json!(it.next().ok_or("--verify")?),
                     "--app-secret" => c["app_secret"] = json!(it.next().ok_or("--app-secret")?),
+                    "--forward" => c["forward"] = json!(it.next().ok_or("--forward")?),
                     o => return Err(format!("unknown flag {o}")),
                 }
             }
@@ -312,6 +413,7 @@ pub fn cli(argv: &[String]) -> Result<String, String> {
 fn tool(name: &str, args: &Value) -> Value {
     let r = match name {
         "wa_send" => send(args),
+        "wa_ask" => ask(args),
         "wa_inbox" => inbox(args),
         t => Err(format!("unknown tool {t}")),
     };
