@@ -559,6 +559,9 @@ impl CronStore {
                     dirty = true;
                 }
                 if matches!(job.schedule, Schedule::Once { .. }) && job.last_run_at.is_some() {
+                    job.enabled = false;
+                    job.state = JobState::Done;
+                    dirty = true;
                     continue;
                 }
                 let next = match job.next_run_at {
