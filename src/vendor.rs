@@ -405,7 +405,7 @@ pub struct SetupApp {
 }
 
 /// Installed plugins usable as gateway chat apps, sorted by name.
-pub fn setup_apps(home: &Path) -> Vec<SetupApp> {
+pub fn setup_apps(home: &Path, selected: Option<&str>) -> Vec<SetupApp> {
     let Ok(raw) = std::fs::read_to_string(home.join("plugins/lock.json")) else {
         return Vec::new();
     };
@@ -415,7 +415,13 @@ pub fn setup_apps(home: &Path) -> Vec<SetupApp> {
     let mut out = Vec::new();
     if let Some(plugins) = lock.get("plugins").and_then(|p| p.as_object()) {
         for (name, entry) in plugins {
-            if name == "gateway" || entry.get("enabled") == Some(&serde_json::Value::Bool(false)) {
+            if selected.is_some_and(|s| s != name.as_str())
+                || name == "gateway"
+                || entry.get("enabled") == Some(&serde_json::Value::Bool(false))
+                || (crate::channels::is_part(name)
+                    && entry.pointer("/argv/1").and_then(|v| v.as_str()) == Some(name.as_str())
+                    && entry.pointer("/argv/2").and_then(|v| v.as_str()) == Some("sidecar"))
+            {
                 continue;
             }
             let dir = home.join("plugins").join(name);
@@ -585,8 +591,4 @@ fn probe_manifest(exe: &Path, name: &str) -> Option<serde_json::Value> {
     child.stdout.take()?.read_to_end(&mut out).ok()?;
     let m: serde_json::Value = serde_json::from_slice(&out).ok()?;
     (m["name"].as_str() == Some(name)).then_some(m)
-}
-
-pub fn gray_cli(args: &[&str]) -> anyhow::Result<std::process::Output> {
-    Ok(std::process::Command::new(gray_bin()).args(args).output()?)
 }

@@ -4,6 +4,7 @@
 //! and the inbox row id (`tg:<update_id>`) dedupes that replay. There is no
 //! webhook — `deleteWebhook` at boot keeps a stale one from eating updates.
 
+use crate::channels::health::{Fault, FaultLog};
 use crate::channels::telegram::durable::{OutboxPart, Store};
 use crate::channels::telegram::runner::{RunError, RunInput};
 use crate::channels::telegram::stream::{Finish, LiveView, Outcome};
@@ -726,7 +727,12 @@ pub async fn run(config_path: &Path) -> Result<(), String> {
     if let Err(e) = rest.delete_webhook().await {
         eprintln!("[telegram] deleteWebhook failed: {e}");
     }
-    let me = rest.get_me().await.map_err(|e| e.to_string())?;
+    let mut faults = FaultLog::default();
+    let me = rest
+        .get_me()
+        .await
+        .inspect_err(|_| faults.record(parent, Fault::IdentityCheck))
+        .map_err(|e| e.to_string())?;
     let bot_id = me
         .get("id")
         .and_then(Value::as_i64)
@@ -960,6 +966,13 @@ pub async fn run(config_path: &Path) -> Result<(), String> {
                 }
             }
             poll_res = tokio::time::timeout(poll_watchdog, rest.get_updates(offset)) => {
+                match &poll_res {
+                    Err(_) => faults.record(parent, Fault::PollTimeout),
+                    Ok(Err(TransportError::RateLimited(_))) => faults.record(parent, Fault::RateLimited),
+                    Ok(Err(TransportError::Auth(_) | TransportError::Forbidden(_))) => faults.record(parent, Fault::AccessDenied),
+                    Ok(Err(_)) => faults.record(parent, Fault::PollFailed),
+                    Ok(Ok(_)) => {}
+                }
                 let poll = match poll_res {
                     Ok(p) => p,
                     Err(_) => {
@@ -1228,7 +1241,7 @@ async fn handle_inbound(
                     );
                 }
                 let _ = rest
-                    .send_text(&m.chat_id, "Fresh conversation started.")
+                    .send_text_in(&m.chat_id, m.thread_id, "Fresh conversation started.")
                     .await;
             }
             Stop => {
@@ -1241,7 +1254,7 @@ async fn handle_inbound(
                 } else {
                     "Nothing running."
                 };
-                let _ = rest.send_text(&m.chat_id, text).await;
+                let _ = rest.send_text_in(&m.chat_id, m.thread_id, text).await;
             }
             Steer { ref text } => {
                 if !admitted {
@@ -1258,32 +1271,30 @@ async fn handle_inbound(
                         .unwrap_or(1000);
                     match store.enqueue(
                         &format!("tg:{}", m.update_id),
-                        &m.chat_id,
+                        &channel,
                         text,
                         Some(&conversation),
                         capacity,
                     ) {
-                        Ok(_) => "Nothing running — sent as a new message.".to_string(),
+                        Ok(true) => "Nothing running — sent as a new message.".to_string(),
+                        Ok(false) => return,
                         Err(_) => "Queue full or message invalid; this message was not accepted."
                             .to_string(),
                     }
                 };
-                let _ = rest.send_text(&m.chat_id, &reply).await;
+                let _ = rest.send_text_in(&m.chat_id, m.thread_id, &reply).await;
             }
             Status => {
                 if !admitted {
                     return send_if_stranger(store, rest, m).await;
                 }
-                let pending = store.pending_count().unwrap_or(0);
-                let running = store.running_channels().unwrap_or_default().len();
-                let _ = rest
-                    .send_text(
-                        &m.chat_id,
-                        &crate::channels::telegram::text::escape_html(&format!(
-                            "Queue: {pending} pending, {running} chat(s) running."
-                        )),
-                    )
-                    .await;
+                let reply = match store.conversation_status(&conversation) {
+                    Ok((queued, running, delivering)) => format!(
+                        "This conversation: {queued} queued, {running} running, {delivering} delivering."
+                    ),
+                    Err(_) => "Queue status unavailable.".to_string(),
+                };
+                let _ = rest.send_text_in(&m.chat_id, m.thread_id, &reply).await;
             }
             Voice { ref args } => {
                 if !admitted {
@@ -1429,7 +1440,11 @@ async fn handle_inbound(
             .map(|mut l| l.retry_after_secs(&m.user_id))
             .unwrap_or(1);
         let _ = rest
-            .send_text(&m.chat_id, &format!("Too fast — try again in {wait}s."))
+            .send_text_in(
+                &m.chat_id,
+                m.thread_id,
+                &format!("Too fast — try again in {wait}s."),
+            )
             .await;
         return;
     }
@@ -1442,7 +1457,7 @@ async fn handle_inbound(
         && crate::channels::telegram::runner::steer(&conversation, &prompt).await
     {
         let _ = rest
-            .send_text(&m.chat_id, "Steering the current turn.")
+            .send_text_in(&m.chat_id, m.thread_id, "Steering the current turn.")
             .await;
         return;
     }
@@ -1454,14 +1469,15 @@ async fn handle_inbound(
     match queued {
         Ok(true) => {
             if let Some(notice) = queued_notice(store, &conversation, &id) {
-                let _ = rest.send_text(&m.chat_id, &notice).await;
+                let _ = rest.send_text_in(&m.chat_id, m.thread_id, &notice).await;
             }
         }
         Ok(false) => {}
         Err(_) => {
             let _ = rest
-                .send_text(
+                .send_text_in(
                     &m.chat_id,
+                    m.thread_id,
                     "Queue full or message invalid; this message was not accepted.",
                 )
                 .await;

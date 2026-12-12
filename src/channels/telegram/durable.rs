@@ -158,7 +158,10 @@ pub struct Store {
 
 impl Store {
     pub fn new(path: &Path) -> Result<Self, String> {
-        connect(path)?;
+        let conn = connect(path)?;
+        conn.execute_batch(crate::channels::common::FIFO_INBOX_INDEXES)
+            .and_then(|_| conn.execute_batch(crate::channels::common::DELIVERY_INDEXES))
+            .map_err(|_| "cannot index queue".to_string())?;
         Ok(Self {
             path: path.to_path_buf(),
         })
@@ -339,12 +342,15 @@ impl Store {
         })
     }
 
-    pub fn pending_count(&self) -> Result<i64, String> {
+    pub fn conversation_status(&self, conversation: &str) -> Result<(i64, i64, i64), String> {
         with_conn(&self.path, |db| {
             db.query_row(
-                "SELECT count(*) FROM inbox WHERE state IN ('queued','running','delivery')",
-                [],
-                |r| r.get(0),
+                "SELECT count(CASE WHEN state='queued' THEN 1 END),
+                        count(CASE WHEN state='running' THEN 1 END),
+                        count(CASE WHEN state='delivery' THEN 1 END)
+                 FROM inbox WHERE conversation=?1 AND state IN ('queued','running','delivery')",
+                params![conversation],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             )
             .map_err(|_| "cannot count queue".to_string())
         })
@@ -495,7 +501,7 @@ impl Store {
                 "SELECT o.id,o.part,o.content,i.channel,o.attempts FROM outbox o JOIN inbox i ON i.id=o.id
                  WHERE o.message_id IS NULL AND o.next_at<=?1 AND NOT EXISTS
                  (SELECT 1 FROM outbox p WHERE p.id=o.id AND p.part<o.part AND p.message_id IS NULL)
-                 ORDER BY i.created,o.part LIMIT 1",
+                 ORDER BY i.created,o.part,o.rowid LIMIT 1",
                 params![now],
                 |r| Ok(OutboxPart { id: r.get(0)?, part: r.get(1)?, content: r.get(2)?, channel: r.get(3)?, attempts: r.get(4)? }),
             ))
