@@ -116,6 +116,8 @@ impl Store {
             "ALTER TABLE inbox ADD COLUMN retry_at REAL NOT NULL DEFAULT 0",
             [],
         );
+        conn.execute_batch(crate::channels::common::RETRY_INBOX_INDEXES)
+            .map_err(map_err)?;
         Ok(Store {
             conn: Mutex::new(conn),
         })
@@ -184,16 +186,13 @@ impl Store {
     pub fn claim(&self) -> Result<Option<Item>, String> {
         let conn = self.conn.lock().map_err(|_| "store locked".to_string())?;
         let row = conn
-            .query_row(
-                &format!(
-                    "SELECT {COLUMNS} FROM inbox q WHERE state='queued' AND retry_at<=?1 \
-                     AND NOT EXISTS (SELECT 1 FROM inbox r WHERE r.conversation=q.conversation \
-                     AND (r.state='running' OR (r.state='queued' AND r.created<q.created))) \
-                     ORDER BY created LIMIT 1"
-                ),
-                [now_secs()],
-                row_to_item,
-            )
+            .prepare_cached(&format!(
+                "SELECT {COLUMNS} FROM inbox q WHERE state='queued' AND retry_at<=?1 \
+                 AND NOT EXISTS (SELECT 1 FROM inbox r WHERE r.conversation=q.conversation \
+                 AND (r.state='running' OR (r.state='queued' AND r.created<q.created))) \
+                 ORDER BY created,q.rowid LIMIT 1"
+            ))
+            .and_then(|mut stmt| stmt.query_row([now_secs()], row_to_item))
             .ok();
         match row {
             Some(item) => {
