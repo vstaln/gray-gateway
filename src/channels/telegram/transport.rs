@@ -217,6 +217,27 @@ impl Rest {
         }
     }
 
+    async fn call_thread_safe(
+        &self,
+        method: &str,
+        params: &mut Value,
+    ) -> Result<Value, TransportError> {
+        match self.call(method, params).await {
+            Err(TransportError::Http(400, ref detail))
+                if params.get("message_thread_id").is_some()
+                    && (detail.to_ascii_lowercase().contains("thread not found")
+                        || detail.contains("TOPIC_DELETED")
+                        || detail.contains("TOPIC_CLOSED")) =>
+            {
+                if let Some(obj) = params.as_object_mut() {
+                    obj.remove("message_thread_id");
+                }
+                self.call(method, params).await
+            }
+            other => other,
+        }
+    }
+
     async fn send_with_fallback<F>(&self, mut build: F) -> Result<reqwest::Response, TransportError>
     where
         F: FnMut(&reqwest::Client) -> reqwest::RequestBuilder,
@@ -373,14 +394,14 @@ impl Rest {
         if markup.is_object() {
             params["reply_markup"] = markup;
         }
-        let res = match self.call("sendMessage", &params).await {
+        let res = match self.call_thread_safe("sendMessage", &mut params).await {
             Err(TransportError::Http(400, detail)) if html_refused(&detail) => {
                 let plain = crate::channels::telegram::render::html_to_text(text);
                 params["text"] = Value::String(plain);
                 if let Some(fields) = params.as_object_mut() {
                     fields.remove("parse_mode");
                 }
-                self.call("sendMessage", &params).await
+                self.call_thread_safe("sendMessage", &mut params).await
             }
             other => other,
         };
@@ -412,7 +433,7 @@ impl Rest {
         if let Some(tid) = thread_id {
             params["message_thread_id"] = json!(tid);
         }
-        let res = self.call("sendRichMessage", &params).await;
+        let res = self.call_thread_safe("sendRichMessage", &mut params).await;
         match &res {
             Err(TransportError::Http(400 | 404, detail)) => {
                 let lower = detail.to_ascii_lowercase();
@@ -531,14 +552,16 @@ impl Rest {
         if let Some(tid) = thread_id {
             params["message_thread_id"] = json!(tid);
         }
-        let res = match self.call("sendMessageDraft", &params).await {
+        let res = match self.call_thread_safe("sendMessageDraft", &mut params).await {
             Err(TransportError::Http(400, detail)) if html_refused(&detail) => {
                 params["text"] =
                     Value::String(crate::channels::telegram::render::html_to_text(text));
                 if let Some(fields) = params.as_object_mut() {
                     fields.remove("parse_mode");
                 }
-                self.call("sendMessageDraft", &params).await.map(|_| ())
+                self.call_thread_safe("sendMessageDraft", &mut params)
+                    .await
+                    .map(|_| ())
             }
             other => other.map(|_| ()),
         };
@@ -612,7 +635,9 @@ impl Rest {
         if let Some(tid) = thread_id {
             params["message_thread_id"] = json!(tid);
         }
-        self.call("sendChatAction", &params).await.map(|_| ())
+        self.call_thread_safe("sendChatAction", &mut params)
+            .await
+            .map(|_| ())
     }
 
     pub async fn send_media_group(

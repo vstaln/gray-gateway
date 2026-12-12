@@ -1,7 +1,6 @@
 #![allow(dead_code)]
 
 pub mod common;
-pub(crate) mod health;
 
 pub mod discord;
 pub mod email;

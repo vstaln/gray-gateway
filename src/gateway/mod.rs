@@ -36,84 +36,61 @@ fn ensure_gateway_on_with(enabled: bool) -> anyhow::Result<()> {
     anyhow::bail!("gateway is off — `gray gateway on` to enable")
 }
 
-pub(crate) fn setup_platform(
-    parts: &crate::parts::Parts,
-    platform: Option<String>,
-) -> anyhow::Result<()> {
-    use crate::channels::{self, PARTS};
-
-    let apps = match platform.as_deref() {
-        Some(name) if channels::is_part(name) && parts.on(name) => Vec::new(),
-        selected => crate::vendor::setup_apps(&crate::vendor::gray_home()?, selected),
-    };
-    let external = |name: &str| apps.iter().find(|a| a.name == name && !parts.on(name));
-    let name = if let Some(name) = platform {
-        name
-    } else {
-        let mut choices: Vec<_> = PARTS
-            .iter()
-            .filter(|p| channels::is_part(p.name) && external(p.name).is_none())
-            .map(|p| {
-                (
-                    p.name.to_owned(),
-                    if parts.on(p.name) { "enabled" } else { "off" },
-                )
-            })
-            .collect();
-        choices.extend(
-            apps.iter()
-                .filter(|app| !parts.on(&app.name))
-                .map(|app| (app.name.clone(), "installed plugin")),
-        );
-        choices.sort_by_key(|(_, state)| *state == "off");
-        for (i, (name, state)) in choices.iter().enumerate() {
-            println!("  {}. {name} ({state})", i + 1);
-        }
-        match pick_platform(choices.len())? {
-            Pick::Choice(i) => choices.swap_remove(i - 1).0,
-            Pick::Cancel(code) => {
-                eprintln!("cancelled");
-                std::process::exit(code);
+async fn setup_platform(platform: Option<String>) -> anyhow::Result<()> {
+    let home = crate::vendor::gray_home()?;
+    let apps = crate::vendor::setup_apps(&home);
+    let name = match platform {
+        Some(p) => p,
+        None => match apps.len() {
+            0 => "discord".to_string(),
+            1 => apps[0].name.clone(),
+            _ => {
+                for (i, a) in apps.iter().enumerate() {
+                    println!("  {}. {}", i + 1, a.name);
+                }
+                match pick_platform(apps.len())? {
+                    Pick::Choice(i) => apps[i - 1].name.clone(),
+                    Pick::Cancel(code) => {
+                        eprintln!("cancelled");
+                        std::process::exit(code);
+                    }
+                }
             }
-        }
+        },
     };
-    if let Some(app) = external(&name) {
-        let status = match &app.exe {
-            Some(exe) => std::process::Command::new(exe)
-                .arg("setup")
-                .env("GRAY_BIN", crate::vendor::gray_bin())
-                .status()?,
-            None => std::process::Command::new(crate::vendor::gray_bin())
-                .arg(&name)
-                .arg("setup")
-                .status()?,
-        };
-        std::process::exit(status.code().unwrap_or(1));
+    let mut exe = apps
+        .iter()
+        .find(|a| a.name == name)
+        .and_then(|a| a.exe.clone());
+    if !apps.iter().any(|a| a.name == name) {
+        let out = crate::vendor::gray_cli(&["plugin", "install", "--yes", &name])?;
+        if !out.stderr.is_empty() {
+            eprint!("{}", String::from_utf8_lossy(&out.stderr));
+        }
+        if !out.status.success() {
+            anyhow::bail!("gray plugin install {name} failed ({})", out.status);
+        }
+        print!("{}", String::from_utf8_lossy(&out.stdout));
+        // A sidecar install lands no `gray <name>` forwarding; resolve its
+        // binary so setup still runs.
+        exe = crate::vendor::setup_apps(&home)
+            .into_iter()
+            .find(|a| a.name == name)
+            .and_then(|a| a.exe);
     }
-    anyhow::ensure!(
-        channels::is_part(&name),
-        "unknown chat platform {name:?}. Run `gray gateway setup` to see available channels."
-    );
-    anyhow::ensure!(
-        parts.on(&name),
-        "{name} is off. Run `gray plugin enable gateway/{name}`, then `gray gateway setup {name}`."
-    );
-    let flags = match name.as_str() {
-        "webchat" => {
-            println!(
-                "Webchat has no setup wizard. Use `/webchat` in Gray to check its local address."
-            );
-            return Ok(());
-        }
-        "teams" | "gchat" => "--webhook URL",
-        "whatsapp" => "--phone-id ID --token TOKEN",
-        "twilio" => "--sid SID --token TOKEN --from NUMBER",
-        "mastodon" => "--instance HOST --token TOKEN",
-        "mattermost" => "--url URL --team TEAM --token TOKEN",
-        _ => return channels::run_cli(&name, &["setup".into()], parts.on(&name)),
+    let status = match exe {
+        // Same argv `gray <name> setup` would exec, minus the forwarding
+        // check that rejects sidecar-only installs.
+        Some(exe) => std::process::Command::new(exe)
+            .arg("setup")
+            .env("GRAY_BIN", crate::vendor::gray_bin())
+            .status()?,
+        None => std::process::Command::new(crate::vendor::gray_bin())
+            .arg(&name)
+            .arg("setup")
+            .status()?,
     };
-    println!("Configure {name} with `gray gateway {name} setup {flags}`.");
-    Ok(())
+    std::process::exit(status.code().unwrap_or(1));
 }
 
 /// What the numbered platform prompt settled on.
@@ -323,6 +300,9 @@ pub async fn run_cli(cmd: crate::GatewayCmd) -> anyhow::Result<()> {
     if let GatewayCmd::Agent(cmd) = cmd {
         return cli::run(cmd).await;
     }
+    if let GatewayCmd::Setup { platform } = cmd {
+        return setup_platform(platform).await;
+    }
 
     anyhow::ensure!(
         !cfg!(windows),
@@ -459,13 +439,6 @@ pub(crate) fn report(home: &Path) -> (bool, Vec<String>) {
             }
         }
         Err(e) => lines.push(format!("  cron: store unavailable: {e:#}")),
-    }
-    let channels = crate::channels::health::snapshot(home, now);
-    if channels.is_empty() {
-        lines.push("  channels: none enabled. Run `gray gateway setup` to see options.".into());
-    } else {
-        lines.push("  enabled channels (default locations, no live connection check):".into());
-        lines.extend(channels.iter().map(|row| row.render(now)));
     }
     let svc = service::status(&sup);
     lines.push(format!(

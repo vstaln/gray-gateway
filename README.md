@@ -32,19 +32,6 @@ gray plugin enable gateway/telegram                    # later
 gray plugin disable gateway/slack                      # turn one off again
 ```
 
-Run `gray gateway setup` to choose a channel or `gray gateway setup telegram`
-to open an enabled channel directly. The picker also lists installed chat
-plugins. It never installs a plugin or enables a channel for you. Disabled
-channels show their enable command. Channels without a wizard show the
-configuration command or, for webchat, how to check the local address.
-
-`gray gateway status` and `/gateway` show evidence for each enabled channel
-at its default location. A config file does not prove valid credentials, and
-a live PID does not prove connectivity. Telegram and Discord also report
-the last recorded handshake and transport error category when available.
-The control socket's `status` reply includes these rows in `channels`. The
-report never contacts a platform, opens a credential file or prints bot IDs.
-
 Enabling a part is what puts the channel's tools, `/commands` and hooks in
 the manifest. A disabled part contributes nothing — no tools, no commands,
 no hooks — and its service refuses to start:
@@ -93,11 +80,6 @@ Tool names do not change when a channel becomes a part: `telegram_send`,
 `gchat_send`, `mastodon_post`, `mastodon_notifications`,
 `mastodon_timeline`, `mastodon_search`, `mm_post`, `mm_posts`,
 `mm_channels`, `mm_users`, `mm_react`, `mm_search`.
-
-In Telegram, `/status` counts queued, running and delivering turns in the
-current conversation. In group topics the counts are specific to the sender
-and topic. An idle `/steer` queues its follow-up there, too. If Telegram
-rejects an explicit topic, Gray does not retry the text in the main chat.
 
 ## CLI mapping
 

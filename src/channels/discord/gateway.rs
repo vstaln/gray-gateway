@@ -10,7 +10,6 @@ use crate::channels::discord::component_state::NewEvent;
 use crate::channels::discord::durable::{OutboxPart, Store};
 use crate::channels::discord::runner::{RunError, RunInput};
 use crate::channels::discord::transport::{Rest, TransportError};
-use crate::channels::health::{Fault, FaultLog};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 use twilight_gateway::{EventTypeFlags, Intents, Shard, ShardId, StreamExt};
@@ -1649,12 +1648,7 @@ pub async fn run(config_path: &Path) -> Result<(), String> {
         .to_string();
 
     let rest = Rest::new(crate::channels::discord::transport::API_BASE, &token);
-    let mut faults = FaultLog::default();
-    let mut bot_id = rest
-        .login()
-        .await
-        .inspect_err(|_| faults.record(parent, Fault::IdentityCheck))
-        .unwrap_or_default();
+    let mut bot_id = rest.login().await.unwrap_or_default();
     let initial_app = rest.application().await.ok().map(|(id, _)| id);
 
     let intents = Intents::GUILD_MESSAGES | Intents::DIRECT_MESSAGES | Intents::MESSAGE_CONTENT;
@@ -2398,11 +2392,9 @@ pub async fn run(config_path: &Path) -> Result<(), String> {
                         // but are never selected for new interactions.
                     }
                     Some(Err(e)) => {
-                        faults.record(parent, Fault::GatewayError);
                         crate::channels::discord::eprintln_stamped!("[discord] gateway error: {e}");
                     }
                     None => {
-                        faults.record(parent, Fault::GatewayClosed);
                         // The stream only ends on a fatal close (bad token,
                         // disabled privileged intent, or dropped network).
                         // Say so: an exit-0 silence would restart-loop under
