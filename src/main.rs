@@ -257,14 +257,17 @@ fn main() -> anyhow::Result<()> {
         }
         _ => {}
     }
-    let rt = tokio::runtime::Builder::new_multi_thread()
-        .enable_all()
-        .build()?;
     let cli = Cli::try_parse_from(std::iter::once("gray-gateway".to_string()).chain(argv.clone()));
     let cli = match cli {
         Ok(c) => c,
         Err(e) => e.exit(),
     };
+    if let GatewayCmd::Setup { platform } = cli.cmd {
+        return gateway::setup_platform(&parts, platform);
+    }
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()?;
     env_logger::init();
     rt.block_on(async {
         match cli.cmd {

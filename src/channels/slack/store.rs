@@ -101,6 +101,8 @@ impl Store {
             "ALTER TABLE inbox ADD COLUMN cancel INTEGER NOT NULL DEFAULT 0",
             [],
         );
+        conn.execute_batch(crate::channels::common::FIFO_INBOX_INDEXES)
+            .map_err(map_err)?;
         Ok(Store {
             conn: Mutex::new(conn),
         })
@@ -179,7 +181,10 @@ impl Store {
              ORDER BY created,id LIMIT 1"
         );
         let row = conn
-            .query_row(&sql, rusqlite::params_from_iter(skip.iter()), row_to_item)
+            .prepare_cached(&sql)
+            .and_then(|mut stmt| {
+                stmt.query_row(rusqlite::params_from_iter(skip.iter()), row_to_item)
+            })
             .ok();
         match row {
             Some(item) => {

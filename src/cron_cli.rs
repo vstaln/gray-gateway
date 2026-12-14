@@ -110,6 +110,7 @@ fn default_job_name(prompt: &str) -> String {
 
 pub async fn run_cron(cmd: crate::CronCmd) -> anyhow::Result<()> {
     use crate::CronCmd;
+    use crate::cron::store::JobState;
     if cfg!(windows)
         && matches!(
             &cmd,
@@ -133,12 +134,18 @@ pub async fn run_cron(cmd: crate::CronCmd) -> anyhow::Result<()> {
                 return Ok(());
             }
             for j in &jobs {
+                let (tag, next) = match j.state {
+                    JobState::Active => ("", fmt_ts_opt(j.next_run_at)),
+                    JobState::Paused => (" [paused]", "-".to_string()),
+                    JobState::Done => (" [done]", "-".to_string()),
+                };
                 println!(
-                    "{} {} {} next={} last={}",
+                    "{} {} {}{} next={} last={}",
                     j.id,
                     j.name,
                     fmt_schedule(&j.schedule),
-                    fmt_ts_opt(j.next_run_at),
+                    tag,
+                    next,
                     fmt_status(j.last_status)
                 );
             }

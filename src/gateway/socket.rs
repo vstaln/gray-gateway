@@ -43,6 +43,7 @@ pub fn identify_payload(home: &Path) -> serde_json::Value {
 pub fn status_payload(home: &Path, now: i64) -> serde_json::Value {
     let mut out = identify_payload(home);
     let state = super::state::read(home);
+    out["channels"] = serde_json::json!(crate::channels::health::snapshot(home, now));
     out["gateway_state"] = serde_json::json!(
         state
             .as_ref()
