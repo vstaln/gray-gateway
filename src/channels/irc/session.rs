@@ -159,9 +159,12 @@ fn collect_jsonl(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), String> {
         let file_type = entry
             .file_type()
             .map_err(|_| "cannot inspect conversation session".to_string())?;
-        if file_type.is_dir() {
+        if file_type.is_dir() && path.extension().is_none_or(|ext| ext != "media") {
             collect_jsonl(&path, out)?;
-        } else if path.extension().is_some_and(|ext| ext == "jsonl") {
+        } else if path
+            .extension()
+            .is_some_and(|ext| ext == "jsonl" || ext == "media")
+        {
             out.push(path);
         }
     }
