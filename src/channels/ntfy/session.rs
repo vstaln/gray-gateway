@@ -45,11 +45,18 @@ fn clear_jsonl(dir: &Path) -> Result<(), String> {
         let file_type = entry
             .file_type()
             .map_err(|_| "cannot inspect conversation session".to_string())?;
-        if file_type.is_dir() {
+        if file_type.is_dir() && path.extension().is_none_or(|ext| ext != "media") {
             clear_jsonl(&path)?;
-        } else if path.extension().is_some_and(|ext| ext == "jsonl") {
-            std::fs::remove_file(path)
-                .map_err(|_| "cannot clear conversation session".to_string())?;
+        } else if path
+            .extension()
+            .is_some_and(|ext| ext == "jsonl" || ext == "media")
+        {
+            let removed = if file_type.is_dir() {
+                std::fs::remove_dir_all(path)
+            } else {
+                std::fs::remove_file(path)
+            };
+            removed.map_err(|_| "cannot clear conversation session".to_string())?;
         }
     }
     Ok(())
