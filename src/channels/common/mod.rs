@@ -1,5 +1,6 @@
 pub mod busy;
 pub mod config;
+pub(crate) mod db;
 pub mod service_migrate;
 pub mod stt;
 
