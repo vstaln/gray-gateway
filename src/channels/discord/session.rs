@@ -149,9 +149,12 @@ fn archive_jsonl(dir: &Path, archive: &Path) -> Result<(), String> {
         let file_type = entry
             .file_type()
             .map_err(|_| "cannot inspect conversation session".to_string())?;
-        if file_type.is_dir() {
+        if file_type.is_dir() && path.extension().is_none_or(|ext| ext != "media") {
             archive_jsonl(&path, &archive.join(entry.file_name()))?;
-        } else if path.extension().is_some_and(|ext| ext == "jsonl") {
+        } else if path
+            .extension()
+            .is_some_and(|ext| ext == "jsonl" || ext == "media")
+        {
             std::fs::create_dir_all(archive)
                 .map_err(|_| "cannot create conversation session archive".to_string())?;
             let dest = archive.join(entry.file_name());

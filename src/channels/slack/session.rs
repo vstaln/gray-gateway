@@ -147,9 +147,13 @@ fn list_jsonl(dir: &Path, rel: &Path, out: &mut Vec<PathBuf>) -> Result<(), Stri
             .file_type()
             .map_err(|_| "cannot inspect conversation session".to_string())?;
         let name = entry.file_name();
-        if file_type.is_dir() {
+        if file_type.is_dir() && entry.path().extension().is_none_or(|ext| ext != "media") {
             list_jsonl(&entry.path(), &rel.join(&name), out)?;
-        } else if entry.path().extension().is_some_and(|ext| ext == "jsonl") {
+        } else if entry
+            .path()
+            .extension()
+            .is_some_and(|ext| ext == "jsonl" || ext == "media")
+        {
             out.push(rel.join(&name));
         }
     }

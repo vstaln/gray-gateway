@@ -142,9 +142,12 @@ fn archive_jsonl(sessions: &Path, dir: &Path, archive: &Path) -> Result<(), Stri
         let file_type = entry
             .file_type()
             .map_err(|_| "cannot inspect conversation session".to_string())?;
-        if file_type.is_dir() {
+        if file_type.is_dir() && path.extension().is_none_or(|ext| ext != "media") {
             archive_jsonl(sessions, &path, archive)?;
-        } else if path.extension().is_some_and(|ext| ext == "jsonl") {
+        } else if path
+            .extension()
+            .is_some_and(|ext| ext == "jsonl" || ext == "media")
+        {
             let rel = path
                 .strip_prefix(sessions)
                 .map_err(|_| "cannot archive conversation session".to_string())?;
