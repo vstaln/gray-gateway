@@ -246,20 +246,7 @@ pub(crate) fn with_conn<T>(
     path: &Path,
     f: impl FnOnce(&Connection) -> Result<T, String>,
 ) -> Result<T, String> {
-    let conn = connect(path)?;
-    conn.execute_batch("BEGIN IMMEDIATE")
-        .map_err(|_| "queue is busy".to_string())?;
-    match f(&conn) {
-        Ok(v) => {
-            conn.execute_batch("COMMIT")
-                .map_err(|_| "cannot commit queue".to_string())?;
-            Ok(v)
-        }
-        Err(e) => {
-            let _ = conn.execute_batch("ROLLBACK");
-            Err(e)
-        }
-    }
+    crate::channels::common::db::with_conn(path, connect, f)
 }
 
 fn row_item(r: &rusqlite::Row) -> Result<InboxItem, rusqlite::Error> {
@@ -281,7 +268,7 @@ fn row_item(r: &rusqlite::Row) -> Result<InboxItem, rusqlite::Error> {
 
 /// Transactional inbox/outbox/schedule store.
 ///
-/// `Clone` is cheap (path only — every method opens a fresh connection), so
+/// `Clone` is cheap (path only; idle connections are shared), so
 /// the gateway event loop and worker tasks can share one store handle.
 #[derive(Debug, Clone)]
 pub struct Store {
