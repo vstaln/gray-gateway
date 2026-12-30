@@ -14,11 +14,11 @@ pub use send::run as run_send;
 pub enum SessionCmd {
     #[command(about = "Send a message (and attachments) into a live session")]
     Send {
-        #[arg(value_name = "SESSION_ID", help = "Session id or unique prefix")]
-        session: String,
+        #[arg(value_name = "SESSION_ID", required_unless_present_any = ["reply_to", "status_of"])]
+        session: Option<String>,
 
-        #[arg(value_name = "TEXT", default_value = "", help = "Message text")]
-        text: String,
+        #[arg(value_name = "TEXT", help = "Message text")]
+        text: Vec<String>,
 
         #[arg(
             long = "attach",
@@ -32,6 +32,23 @@ pub enum SessionCmd {
 
         #[arg(long, value_name = "SECS", help = "Wait up to SECS for the reply")]
         wait: Option<u64>,
+
+        #[arg(long, value_name = "ID", help = "Answer a message this chat received")]
+        reply_to: Option<String>,
+
+        #[arg(
+            long,
+            value_name = "STATUS",
+            help = "With --reply-to: working, done or declined"
+        )]
+        status: Option<String>,
+
+        #[arg(
+            long,
+            value_name = "ID",
+            help = "Print a message's status and answer as JSON"
+        )]
+        status_of: Option<String>,
     },
 
     #[command(
@@ -66,7 +83,22 @@ pub async fn run(cmd: SessionCmd) -> anyhow::Result<()> {
             attach,
             from,
             wait,
-        } => run_send(&session, &text, &attach, from.as_deref(), wait).await,
+            reply_to,
+            status,
+            status_of,
+        } => {
+            run_send(
+                session.as_deref(),
+                &text,
+                &attach,
+                from.as_deref(),
+                wait,
+                reply_to.as_deref(),
+                status.as_deref(),
+                status_of.as_deref(),
+            )
+            .await
+        }
         SessionCmd::Read {
             session,
             live,
