@@ -184,6 +184,9 @@ pub(crate) fn cron_thread(
             home: home.clone(),
         };
         let deliver = crate::cron_serve::SaveLocalDeliver { home: home.clone() };
+        if let Err(e) = store.record_tick(kind) {
+            log::warn!("gateway: cannot record the cron ticker: {e:#}");
+        }
 
         let first = if tick_every >= Duration::from_secs(60) {
             tokio::time::Instant::now()
