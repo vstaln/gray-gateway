@@ -40,6 +40,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use super::event::{self, Event, Kind, MAIN};
+use super::general;
 use super::outbox::{self, Intent, LOCAL};
 use crate::cron::store::Origin as Route;
 
@@ -50,11 +51,7 @@ pub async fn run(cmd: AgentCmd) -> anyhow::Result<()> {
     match cmd {
         AgentCmd::Send { text, wait } => send(&home, &dir, &text.join(" "), wait).await?,
         AgentCmd::Wake { text } => {
-            event::admit(
-                &dir,
-                &Event::new(Kind::Trigger, MAIN, &text.join(" "), None),
-            )?;
-            println!("woke main; see `gray gateway activity`");
+            println!("{}", wake(&home, &dir, &text.join(" "))?);
             warn_if_down(&home);
         }
         AgentCmd::Activity { lines } => {
@@ -86,6 +83,24 @@ pub async fn run(cmd: AgentCmd) -> anyhow::Result<()> {
         }
     }
     Ok(())
+}
+
+/// A wake goes to General, where it has the chat's history and its answer
+/// stays readable. A home with no General keeps the gateway's own session.
+fn wake(home: &Path, dir: &Path, text: &str) -> anyhow::Result<String> {
+    let text = event::cap(text.trim(), event::MAX_TEXT);
+    anyhow::ensure!(!text.is_empty(), "nothing to wake for: give a reason");
+    if let Some(id) = general::session(home) {
+        let card = format!("wake: {}", super::brain::excerpt(&text, 120));
+        let prompt = format!(
+            "Not a message from the owner: an external trigger fired. Act on it if it needs \
+             action.\n\n{text}"
+        );
+        general::post(home, &id, &card, &prompt, 0)?;
+        return Ok("woke General; the answer will be in that chat".into());
+    }
+    event::admit(dir, &Event::new(Kind::Trigger, MAIN, &text, None))?;
+    Ok("woke main; see `gray gateway activity`".into())
 }
 
 async fn send(home: &Path, dir: &Path, text: &str, wait: u64) -> anyhow::Result<()> {
@@ -156,5 +171,29 @@ fn when(at: i64) -> String {
 fn warn_if_down(home: &Path) {
     if super::pid::running(home).is_none() {
         println!("(the gateway isn't running; it picks this up on `gray gateway start`)");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_wake_goes_to_general_when_there_is_one() {
+        let home = tempfile::tempdir().unwrap();
+        let dir = crate::gateway::state_dir(home.path());
+        wake(home.path(), &dir, "the build is red").unwrap();
+        assert_eq!(event::pending(&dir).len(), 1, "no General yet");
+
+        std::fs::create_dir_all(home.path().join("sessions")).unwrap();
+        std::fs::write(home.path().join("sessions/g.jsonl"), "{}\n").unwrap();
+        std::fs::write(home.path().join("main-chat.json"), r#"{"session":"g"}"#).unwrap();
+        wake(home.path(), &dir, "the build is red").unwrap();
+        assert_eq!(event::pending(&dir).len(), 1);
+        let files = general::waiting(home.path(), "g").files;
+        assert_eq!(files.len(), 1);
+        let entry = std::fs::read_to_string(&files[0]).unwrap();
+        assert!(entry.contains("the build is red"), "{entry}");
+        assert!(wake(home.path(), &dir, "  ").is_err());
     }
 }

@@ -9,6 +9,7 @@ mod store;
 
 pub use read::run as run_read;
 pub use send::run as run_send;
+pub(crate) use store::open_lock_held;
 
 #[derive(clap::Subcommand, Debug, Clone)]
 pub enum SessionCmd {
