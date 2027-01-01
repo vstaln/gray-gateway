@@ -30,7 +30,8 @@ answer is in the chat when you open it. Other chats still wait until they are
 opened.
 
 A turn that fails or is cut short goes back to General with a note to check what
-was done, up to three times, a minute or more apart. `gray gateway pause` stops
+was done, up to three times, a minute or more apart. `gray gateway wake TEXT` goes to
+General as well, open or closed. `gray gateway pause` stops
 these turns and `gray gateway activity` lists them under `general`.
 
 ## Channels and inbound sources are parts
