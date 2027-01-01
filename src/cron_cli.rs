@@ -369,6 +369,16 @@ pub async fn run_cron(cmd: crate::CronCmd) -> anyhow::Result<()> {
                 anyhow::bail!("unknown cron job {id:?}");
             }
         }
+        CronCmd::Limit { session, runs } => {
+            let home = crate::vendor::gray_home()?;
+            let now = crate::cron::now_secs();
+            let limit = match runs {
+                Some(most) => crate::cron::limit::set(&home, &session, most, now)?,
+                None => crate::cron::limit::read(&home, &session, now)?,
+            };
+            println!("{}", serde_json::to_string(&limit)?);
+            Ok(())
+        }
         CronCmd::Run { id } => {
             let store = cron_store()?;
             let home = crate::vendor::gray_home()?;
@@ -387,7 +397,11 @@ pub async fn run_cron(cmd: crate::CronCmd) -> anyhow::Result<()> {
             if let Some(saved) = saved.filter(|d| d.to_chat) {
                 println!("{}", crate::cron_serve::format_fire_chat(&saved));
             }
-            println!("ran {id} status={status:?}");
+            let held = store.get(&id)?.and_then(|j| j.last_error);
+            match held.filter(|e| e.starts_with("not run:")) {
+                Some(why) => println!("{why}"),
+                None => println!("ran {id} status={status:?}"),
+            }
             Ok(())
         }
     }

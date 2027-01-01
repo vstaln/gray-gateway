@@ -817,3 +817,85 @@ fn schedule_tool_binds_jobs_to_the_chat_home() {
     assert_eq!(origin.platform, "discord");
     assert_eq!(origin.route.as_deref(), Some("chan-7"));
 }
+
+fn session_jobs(home: &tempfile::TempDir, schedule: serde_json::Value) -> crate::cron::CronStore {
+    let mut record = one_due("s3", serde_json::json!("origin"));
+    record[0]["origin"] = serde_json::json!({"platform": SESSION_PLATFORM, "chat": "sess-1"});
+    record[0]["schedule"] = schedule;
+    record[0]["next_run_at"] = serde_json::json!(crate::cron::now_secs() - 1);
+    due_store(home, record)
+}
+
+async fn tick(home: &tempfile::TempDir, store: &crate::cron::CronStore) -> Option<String> {
+    let inbox = home.path().join("cron/inbox/sess-1");
+    let _ = std::fs::remove_dir_all(&inbox);
+    let runner = StubRunner {
+        text: String::new(),
+        fail: false,
+        seen: Default::default(),
+    };
+    let deliver = SaveLocalDeliver {
+        home: home.path().to_path_buf(),
+    };
+    tick_once_with(store, &runner, &deliver, "test", true)
+        .await
+        .unwrap();
+    let entry = std::fs::read_dir(inbox).ok()?.next()?.unwrap();
+    let entry: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(entry.path()).unwrap()).unwrap();
+    Some(entry["prompt"].as_str().unwrap().to_string())
+}
+
+#[tokio::test]
+async fn a_chat_stops_at_its_daily_limit_and_says_so_in_the_last_run() {
+    use crate::cron::{limit, now_secs};
+    let home = tempfile::tempdir().unwrap();
+    let store = session_jobs(&home, serde_json::json!({"Interval": {"secs": 300}}));
+    let due = || {
+        store
+            .update("s3", |j| {
+                j.next_run_at = Some(now_secs() - 1);
+                Ok(())
+            })
+            .unwrap();
+    };
+    limit::set(home.path(), "sess-1", 2, now_secs()).unwrap();
+    due();
+    let first = tick(&home, &store).await.unwrap();
+    assert!(!first.contains("today"), "{first}");
+    due();
+    let last = tick(&home, &store).await.unwrap();
+    assert!(last.contains("run 2 of 2 today"), "{last}");
+    due();
+    assert_eq!(tick(&home, &store).await, None);
+    let job = store.get("s3").unwrap().unwrap();
+    assert!(job.last_error.unwrap().starts_with("not run: 2 of 2"));
+    assert!(job.fire_claim.is_none());
+    let now = limit::read(home.path(), "sess-1", now_secs()).unwrap();
+    assert!(now.stopped && now.runs == 2);
+
+    limit::set(home.path(), "sess-1", 3, now_secs()).unwrap();
+    assert!(
+        !limit::read(home.path(), "sess-1", now_secs())
+            .unwrap()
+            .stopped
+    );
+    due();
+    assert!(
+        tick(&home, &store).await.is_some(),
+        "a higher limit frees it"
+    );
+}
+
+#[tokio::test]
+async fn a_job_for_one_moment_waits_for_tomorrow_at_the_limit() {
+    use crate::cron::{limit, now_secs};
+    let home = tempfile::tempdir().unwrap();
+    let now = now_secs();
+    let store = session_jobs(&home, serde_json::json!({"Once": {"at": now - 1}}));
+    limit::set(home.path(), "sess-1", 1, now).unwrap();
+    limit::take(home.path(), "sess-1", now).unwrap();
+    assert_eq!(tick(&home, &store).await, None);
+    let job = store.get("s3").unwrap().unwrap();
+    assert_eq!(job.next_run_at, Some(limit::tomorrow(now)));
+}
