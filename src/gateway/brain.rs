@@ -8,6 +8,7 @@ use super::event::{self, Event, Kind};
 use super::general;
 use super::sessions::Sessions;
 use super::settings::Settings;
+use super::standing::{self, Chat};
 use super::turn::{TurnOutcome, TurnRequest, TurnRunner};
 use crate::cron::store::Origin as Route;
 
@@ -88,9 +89,9 @@ pub struct Brain {
     sessions: Sessions,
     runner: Arc<dyn TurnRunner>,
     home: PathBuf,
-    /// The inbox files General's running turn was started for.
-    general_files: Vec<PathBuf>,
-    general_backoff: general::Backoff,
+    /// The inbox files each standing chat's running turn was started for.
+    standing_files: HashMap<String, Vec<PathBuf>>,
+    standing_backoff: HashMap<String, general::Backoff>,
 
     busy: HashMap<String, (String, tokio::task::JoinHandle<()>)>,
     done_tx: tokio::sync::mpsc::UnboundedSender<Done>,
@@ -110,8 +111,8 @@ impl Brain {
             dir,
             runner,
             home: home.to_path_buf(),
-            general_files: Vec::new(),
-            general_backoff: general::Backoff::default(),
+            standing_files: HashMap::new(),
+            standing_backoff: HashMap::new(),
             busy: HashMap::new(),
             done_tx,
             done_rx: Some(done_rx),
@@ -162,8 +163,8 @@ impl Brain {
                     }
                     continue;
                 }
-                if ev.key == general::KEY {
-                    self.put_back_general("the gateway stopped", ev.attempt);
+                if standing::owns(&ev.key) {
+                    self.put_back(&ev.key, "the gateway stopped", ev.attempt);
                     continue;
                 }
                 super::activity::log(
@@ -181,35 +182,51 @@ impl Brain {
     pub fn step(&mut self, now: i64) {
         self.settings = Settings::load(&self.dir);
         self.dispatch(now);
-        self.run_general(now);
+        self.run_standing(now);
     }
 
-    /// Give General a turn when something waits for it and nobody has it open.
-    fn run_general(&mut self, now: i64) {
-        if super::paused(&self.dir)
-            || self.busy.contains_key(general::KEY)
-            || self.busy.len() >= self.settings.max_turns.max(1)
-            || !self.general_backoff.ready(now)
-        {
+    /// Give a standing chat a turn when something waits for it and nobody has
+    /// it open. The chat whose work has waited longest goes first. Plugins'
+    /// chats leave one turn free, so a message from the owner never waits for
+    /// them, unless the gateway runs a single turn at a time.
+    fn run_standing(&mut self, now: i64) {
+        if super::paused(&self.dir) {
             return;
         }
-        let Some(id) = general::session(&self.home) else {
-            return;
-        };
-        let waiting = general::waiting(&self.home, &id);
-        if waiting.files.is_empty() || general::is_open(&self.home, &id) {
-            return;
+        let max = self.settings.max_turns.max(1);
+        let mut due: Vec<(Chat, general::Waiting)> = standing::chats(&self.home)
+            .into_iter()
+            .filter(|chat| {
+                let key = chat.key();
+                let ready = |b: &general::Backoff| b.ready(now);
+                !chat.paused
+                    && !self.busy.contains_key(&key)
+                    && self.standing_backoff.get(&key).is_none_or(ready)
+            })
+            .map(|chat| {
+                let waiting = general::waiting(&self.home, &chat.id);
+                (chat, waiting)
+            })
+            .filter(|(_, waiting)| !waiting.files.is_empty())
+            .collect();
+        due.sort_by(|(_, a), (_, b)| a.files[0].file_name().cmp(&b.files[0].file_name()));
+        for (chat, waiting) in due {
+            let room = if chat.general { max } else { (max - 1).max(1) };
+            if self.busy.len() >= room || general::is_open(&self.home, &chat.id) {
+                continue;
+            }
+            let key = chat.key();
+            self.standing_files.insert(key.clone(), waiting.files);
+            let event = general::event(&key, waiting.attempt);
+            self.start_turn(&key, vec![(PathBuf::new(), event)], now);
         }
-        self.general_files = waiting.files;
-        let event = general::event(waiting.attempt);
-        self.start_turn(general::KEY, vec![(PathBuf::new(), event)], now);
     }
 
-    fn put_back_general(&self, why: &str, attempt: u32) {
-        let Some(id) = general::session(&self.home) else {
+    fn put_back(&self, key: &str, why: &str, attempt: u32) {
+        let Some(chat) = standing::find(&self.home, key) else {
             return;
         };
-        let put = general::put_back(&self.home, &id, &excerpt(why, 200), attempt);
+        let put = general::put_back(&self.home, &chat.id, &excerpt(why, 200), attempt);
         super::activity::log(
             &self.dir,
             if put.is_ok() {
@@ -217,31 +234,43 @@ impl Brain {
             } else {
                 "abandoned"
             },
-            serde_json::json!({"key": general::KEY, "attempt": attempt}),
+            serde_json::json!({"key": key, "attempt": attempt}),
         );
     }
 
-    /// General keeps its own transcript, so the result is already where it
+    /// The chat keeps its own transcript, so the result is already where it
     /// belongs. It also goes to the owner's chat app when one is configured.
-    fn finish_general(&mut self, done: &Done) {
+    fn finish_standing(&mut self, done: &Done) {
         let now = crate::cron::now_secs();
-        let taken = std::mem::take(&mut self.general_files);
+        let taken = self.standing_files.remove(&done.key).unwrap_or_default();
         let Some(err) = &done.outcome.error else {
-            self.general_backoff.worked();
+            if let Some(backoff) = self.standing_backoff.get_mut(&done.key) {
+                backoff.worked();
+            }
             if !self.settings.owners.is_empty() {
+                let name = standing::find(&self.home, &done.key)
+                    .and_then(|chat| chat.name(&self.home))
+                    .filter(|_| !deliver::is_silent(&done.outcome.text, Kind::Trigger));
+                let text = match name {
+                    Some(name) => format!("{name}:\n\n{}", done.outcome.text),
+                    None => done.outcome.text.clone(),
+                };
                 deliver::decide(
                     &self.dir,
                     &self.settings,
-                    general::KEY,
+                    &done.key,
                     Kind::Trigger,
                     None,
                     None,
-                    &done.outcome.text,
+                    &text,
                 );
             }
             return;
         };
-        self.general_backoff.failed(now);
+        self.standing_backoff
+            .entry(done.key.clone())
+            .or_default()
+            .failed(now);
         if taken.iter().any(|p| p.exists()) {
             return;
         }
@@ -256,12 +285,12 @@ impl Brain {
             super::activity::log(
                 &self.dir,
                 "abandoned",
-                serde_json::json!({"key": general::KEY, "attempts": attempt - 1,
+                serde_json::json!({"key": &done.key, "attempts": attempt - 1,
                     "text": excerpt(err, 200)}),
             );
             return;
         }
-        self.put_back_general(err, attempt);
+        self.put_back(&done.key, err, attempt);
     }
 
     fn dispatch(&mut self, now: i64) {
@@ -309,9 +338,7 @@ impl Brain {
         for (path, _) in batch.iter().filter(|(p, _)| !p.as_os_str().is_empty()) {
             let _ = std::fs::remove_file(path);
         }
-        let general = (key == general::KEY)
-            .then(|| general::session(&self.home))
-            .flatten();
+        let chat = standing::find(&self.home, key);
         let kind = turn_kind(&events);
 
         let route = events.iter().rev().find_map(|e| e.route.clone());
@@ -325,22 +352,23 @@ impl Brain {
         let request = TurnRequest {
             key: key.to_string(),
 
-            session_id: match &general {
-                Some(id) => Some(id.clone()),
+            session_id: match &chat {
+                Some(chat) => Some(chat.id.clone()),
                 None if kind.autonomous() => None,
                 None => self.sessions.session_id(key),
             },
             prompt: compose_prompt(&events, now),
             route: route.clone().or_else(|| self.sessions.last_route(key)),
             kind,
-            cwd: general
-                .as_deref()
-                .and_then(|id| general::cwd(&self.home, id))
+            cwd: chat
+                .as_ref()
+                .and_then(|chat| general::cwd(&self.home, &chat.id))
                 .or_else(|| self.settings.workdir.clone())
                 .or_else(dirs_home)
                 .unwrap_or_else(|| PathBuf::from("/")),
             timeout: Duration::from_secs(self.settings.turn_timeout_secs.max(30)),
             running: Some(record_path),
+            chat: chat.unwrap_or_default(),
         };
         super::activity::log(
             &self.dir,
@@ -389,8 +417,8 @@ impl Brain {
                     serde_json::json!({"key": done.key, "turn": done.turn,
                         "kind": done.kind.as_str(), "error": excerpt(err, 400)}),
                 );
-                if done.key == general::KEY {
-                    self.finish_general(&done);
+                if standing::owns(&done.key) {
+                    self.finish_standing(&done);
                 } else if !done.kind.autonomous() {
                     let text = format!("⚠ I couldn't finish that: {}", excerpt(err, 400));
                     deliver::decide(
@@ -411,8 +439,8 @@ impl Brain {
                     serde_json::json!({"key": done.key, "turn": done.turn,
                         "kind": done.kind.as_str(), "chars": done.outcome.text.len()}),
                 );
-                if done.key == general::KEY {
-                    self.finish_general(&done);
+                if standing::owns(&done.key) {
+                    self.finish_standing(&done);
                 } else {
                     deliver::decide(
                         &self.dir,

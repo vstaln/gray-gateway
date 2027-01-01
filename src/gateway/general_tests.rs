@@ -144,7 +144,7 @@ fn a_turn_cut_short_by_a_restart_goes_back_to_general() {
     let record = Running {
         turn: "t".into(),
         key: general::KEY.into(),
-        events: vec![general::event(0)],
+        events: vec![general::event(general::KEY, 0)],
         started_at: 0,
         child: None,
     };
