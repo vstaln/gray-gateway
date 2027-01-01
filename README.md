@@ -20,6 +20,15 @@ The sidecar (NDJSON on stdio, spawned bare) exposes the `schedule` tool —
 the in-agent interface to the job store — and a `/cron` command. The
 daemon, the cron ticker, the schedule tool and `/cron` are always on.
 
+## A limit on runs a day
+
+`gray cron limit <SESSION_ID> 12` lets that chat start at most 12 scheduled runs
+a day, `0` takes the limit away, and without a number it prints how many ran.
+Chats that plugins keep (`gray sessions keep`) have a limit of 24 from the start,
+and other chats have none. The last run of the day is asked to say that it is
+the last. After that recurring jobs skip, and a job for one moment moves to the
+next midnight, when the count starts over.
+
 ## Channels and inbound sources are parts
 
 The fifteen chat channels and the four inbound sources that used to be

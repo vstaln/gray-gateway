@@ -88,6 +88,17 @@ pub enum CronCmd {
     #[command(about = "Run the cron ticker in the foreground")]
     Serve,
 
+    #[command(
+        about = "Show or set how many scheduled runs a chat may start in a day",
+        after_help = "A chat a plugin keeps may start 24 a day unless you say otherwise. Any other chat has no limit until you set one. The count starts over at midnight."
+    )]
+    Limit {
+        #[arg(value_name = "SESSION")]
+        session: String,
+        #[arg(value_name = "RUNS", help = "Runs a day, or 0 for no limit")]
+        runs: Option<u32>,
+    },
+
     #[command(about = "Pause a job")]
     Pause {
         #[arg(value_name = "ID")]

@@ -251,6 +251,11 @@ pub async fn prepare(
         Prepared::Done(RunStatus::Error, None)
     };
     if job.reminder {
+        if let Some(session) = repl_session(&deliver.home, &job)
+            && let Err(held) = room_today(store, &job, &deliver.home, &session, now)
+        {
+            return held;
+        }
         let out = FireOutput {
             transcript: job.prompt.clone(),
             final_text: job.prompt.clone(),
@@ -325,6 +330,11 @@ pub async fn prepare(
     let prompt =
         crate::cron_fire::assemble_fire_prompt(&job.prompt, &skill_paths, script_stdout.as_deref());
     if let Some(session) = repl_session(&deliver.home, &job) {
+        let prompt = match room_today(store, &job, &deliver.home, &session, now) {
+            Ok(Some(note)) => format!("{prompt}\n\n{note}"),
+            Ok(None) => prompt,
+            Err(held) => return held,
+        };
         let fired = DeliveredFire {
             id: job.id.clone(),
             name: job.name.clone(),
@@ -532,6 +542,47 @@ fn failure_delivery(
 }
 
 pub const SESSION_PLATFORM: &str = "repl";
+
+/// Counts a run against the chat's daily limit. With no room left the job stays
+/// as it was, and one that should run only once moves to tomorrow. Otherwise it
+/// gives what to add to the last run of the day, so that the chat says so.
+fn room_today(
+    store: &crate::cron::CronStore,
+    job: &crate::cron::CronJob,
+    home: &std::path::Path,
+    session: &str,
+    now: i64,
+) -> Result<Option<String>, Prepared> {
+    use crate::cron::limit::{self, Turn};
+    let of = match limit::take(home, session, now) {
+        Ok(Turn::Free) => return Ok(None),
+        Ok(Turn::Counted { run, of }) => {
+            return Ok((run == of).then(|| {
+                format!(
+                    "[gateway] This is run {run} of {of} today, the most this chat may start by \
+                     itself. End your answer by telling the owner that you stop until tomorrow."
+                )
+            }));
+        }
+        Ok(Turn::Stopped { of }) => of,
+        Err(e) => {
+            mark_failed(store, job, &format!("cannot read the daily limit: {e:#}"));
+            return Err(Prepared::Done(crate::cron::RunStatus::Error, None));
+        }
+    };
+    let kept = store.update(&job.id, |j| {
+        j.fire_claim = None;
+        j.last_error = Some(format!("not run: {of} of {of} runs used today"));
+        if matches!(j.schedule, crate::cron::Schedule::Once { .. }) {
+            j.next_run_at = Some(limit::tomorrow(now));
+        }
+        Ok(())
+    });
+    if let Err(e) = kept {
+        log::warn!("cron {}: cannot hold it back: {e:#}", job.id);
+    }
+    Err(Prepared::Done(crate::cron::RunStatus::Ok, None))
+}
 
 fn repl_session(home: &std::path::Path, job: &crate::cron::CronJob) -> Option<String> {
     let origin = job.origin.as_ref()?;
