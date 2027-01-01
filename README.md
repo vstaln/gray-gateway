@@ -156,6 +156,8 @@ address, the pass it gave the phone, and 32 random bytes in base64 that the
 phone made for this computer. They are kept in `gateway/phones.json`, readable
 only by you. With `hide`, an alert says only "Gray needs you".
 
+The relay is in [`relay/`](relay/README.md).
+
 Each alert is `POST <relay>/v1/alerts` with the pass as the bearer token:
 
 ```
