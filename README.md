@@ -138,6 +138,40 @@ Config and state paths are unchanged, so an existing setup keeps working:
 pid files next to its config; the smaller channels keep
 `$GRAY_HOME/<channel>/config.json`.
 
+## Phone alerts
+
+A connected phone is told when the gateway has something to say and no chat
+to say it in, and when a scheduled job's origin is the platform `phone` (its
+chat is a phone's id, or `all`). Nothing is sent until a phone is connected.
+
+```
+gray gateway phone add      # the app's details as JSON on stdin
+gray gateway phone list
+gray gateway phone test
+gray gateway phone remove ID
+```
+
+`add` reads `{"name", "relay", "pass", "key", "hide"}`: the relay's https
+address, the pass it gave the phone, and 32 random bytes in base64 that the
+phone made for this computer. They are kept in `gateway/phones.json`, readable
+only by you. With `hide`, an alert says only "Gray needs you".
+
+Each alert is `POST <relay>/v1/alerts` with the pass as the bearer token:
+
+```
+{"v": 1, "phone": ID, "alert": ID, "sealed": BASE64}
+```
+
+- `sealed` is a 12-byte nonce, the ciphertext and a 16-byte tag, AES-256-GCM
+  under the phone's key. The bound data is `gray-alert-1:<phone>:<alert>`.
+- Inside is JSON, `{"title", "body", "chat", "at"}`, padded with spaces so that
+  every alert has the same size. Known secrets and code blocks are taken out.
+- `phone` is the first 8 bytes of the key's SHA-256, in hex. `alert` stays the
+  same when an alert is tried again, so a repeat can be dropped.
+- The relay answers 2xx when it took the alert, 410 when the phone is gone (it
+  is then disconnected), and 408, 425, 429 or 5xx to be tried again. Any other
+  answer drops the alert, and `phone list` shows why.
+
 ## Wire
 
 - `plugin/manifest`, `plugin/tools`, `tool/call`, `command/run`,

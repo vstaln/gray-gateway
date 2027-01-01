@@ -5,6 +5,7 @@ pub mod deliver;
 pub mod event;
 pub mod lifecycle;
 pub mod outbox;
+pub mod phone;
 pub mod pid;
 pub mod service;
 pub mod sessions;
@@ -323,6 +324,9 @@ pub async fn run_cli(cmd: crate::GatewayCmd) -> anyhow::Result<()> {
     if let GatewayCmd::Agent(cmd) = cmd {
         return cli::run(cmd).await;
     }
+    if let GatewayCmd::Phone(cmd) = cmd {
+        return phone::run(cmd).await;
+    }
 
     anyhow::ensure!(
         !cfg!(windows),
@@ -377,7 +381,10 @@ pub async fn run_cli(cmd: crate::GatewayCmd) -> anyhow::Result<()> {
             Ok(())
         }
         GatewayCmd::Cron(_) | GatewayCmd::Session(_) => unreachable!("handled by main"),
-        GatewayCmd::Lifecycle(_) | GatewayCmd::Setup { .. } | GatewayCmd::Agent(_) => {
+        GatewayCmd::Lifecycle(_)
+        | GatewayCmd::Setup { .. }
+        | GatewayCmd::Agent(_)
+        | GatewayCmd::Phone(_) => {
             unreachable!("handled above")
         }
     }

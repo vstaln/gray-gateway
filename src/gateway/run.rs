@@ -78,6 +78,7 @@ pub async fn run_foreground() -> anyhow::Result<()> {
     let mut brain = crate::gateway::brain::Brain::new(&home, runner);
     brain.recover();
     let mut done = brain.take_done();
+    let phones = tokio::spawn(crate::gateway::phone::serve(home.clone()));
     let mut poll = tokio::time::interval(Duration::from_secs(POLL_SECS));
     poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let exe_watch = crate::vendor::ExeWatch::capture();
@@ -116,6 +117,7 @@ pub async fn run_foreground() -> anyhow::Result<()> {
     }
 
     brain.abort_all();
+    phones.abort();
     let _ = cron_stop_tx.send(true);
     let _ = tokio::task::spawn_blocking(move || {
         let deadline = std::time::Instant::now() + Duration::from_secs(DRAIN_SECS + 5);
