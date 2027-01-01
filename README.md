@@ -138,15 +138,6 @@ Config and state paths are unchanged, so an existing setup keeps working:
 pid files next to its config; the smaller channels keep
 `$GRAY_HOME/<channel>/config.json`.
 
-## A limit on runs a day
-
-`gray cron limit <SESSION_ID> 12` lets that chat start at most 12 scheduled runs
-a day, `0` takes the limit away, and without a number it prints how many ran.
-Chats that plugins keep (`gray sessions keep`) have a limit of 24 from the start,
-and other chats have none. The last run of the day is asked to say that it is
-the last. After that recurring jobs skip, and a job for one moment moves to the
-next midnight, when the count starts over.
-
 ## Wire
 
 - `plugin/manifest`, `plugin/tools`, `tool/call`, `command/run`,
@@ -164,6 +155,15 @@ next midnight, when the count starts over.
   a part that has nothing to say contributes `{}`. `webhook_emit`,
   `send_to_session`, `/tell`, `/webhook`, `/trigger` and `/control` are
   handled by the same copy.
+
+## A limit on runs a day
+
+`gray cron limit <SESSION_ID> 12` lets that chat start at most 12 scheduled runs
+a day, `0` takes the limit away, and without a number it prints how many ran.
+Chats that plugins keep (`gray sessions keep`) have a limit of 24 from the start,
+and other chats have none. The last run of the day is asked to say that it is
+the last. After that recurring jobs skip, and a job for one moment moves to the
+next midnight, when the count starts over.
 
 ## Layout
 
