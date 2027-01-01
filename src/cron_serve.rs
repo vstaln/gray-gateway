@@ -65,6 +65,7 @@ impl AsyncRunner for SubprocessRunner {
             .kill_on_drop(true)
             .env("GRAY_HOME", &self.home)
             .env("GRAY_TURN_ORIGIN", "cron")
+            .env("GRAY_STREAM_TEXT", "1")
             .env("GRAY_SHOW_REASONING", "0");
         let out = cmd.output().await?;
         let stdout = String::from_utf8_lossy(&out.stdout);
