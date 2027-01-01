@@ -1,0 +1,24 @@
+name: relay
+on:
+  push:
+    paths: ['relay/**', 'src/gateway/**', '.github/workflows/relay.yml']
+  pull_request:
+    paths: ['relay/**', 'src/gateway/**', '.github/workflows/relay.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm test
+        working-directory: relay
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build
+      - run: node relay/test/gateway.js target/debug/gray-gateway
