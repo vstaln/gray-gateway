@@ -3,6 +3,7 @@ pub mod brain;
 pub mod cli;
 pub mod deliver;
 pub mod event;
+pub mod general;
 pub mod lifecycle;
 pub mod outbox;
 pub mod pid;
@@ -480,3 +481,6 @@ pub(crate) fn report(home: &Path) -> (bool, Vec<String>) {
     }
     (running, lines)
 }
+
+#[cfg(test)]
+mod general_tests;

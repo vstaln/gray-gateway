@@ -20,6 +20,19 @@ The sidecar (NDJSON on stdio, spawned bare) exposes the `schedule` tool —
 the in-agent interface to the job store — and a `/cron` command. The
 daemon, the cron ticker, the schedule tool and `/cron` are always on.
 
+## General keeps working with the app closed
+
+General is the chat the desktop app names in `$GRAY_HOME/main-chat.json`. Work
+meant for it waits in its session inbox, which only a process that has the chat
+open reads. While no window or terminal has General open, the daemon gives it a
+background turn in the same session, so a wake set there runs on time and the
+answer is in the chat when you open it. Other chats still wait until they are
+opened.
+
+A turn that fails or is cut short goes back to General with a note to check what
+was done, up to three times, a minute or more apart. `gray gateway pause` stops
+these turns and `gray gateway activity` lists them under `general`.
+
 ## Channels and inbound sources are parts
 
 The fifteen chat channels and the four inbound sources that used to be

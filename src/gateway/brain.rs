@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use super::deliver;
 use super::event::{self, Event, Kind};
+use super::general;
 use super::sessions::Sessions;
 use super::settings::Settings;
 use super::turn::{TurnOutcome, TurnRequest, TurnRunner};
@@ -86,6 +87,10 @@ pub struct Brain {
     pub settings: Settings,
     sessions: Sessions,
     runner: Arc<dyn TurnRunner>,
+    home: PathBuf,
+    /// The inbox files General's running turn was started for.
+    general_files: Vec<PathBuf>,
+    general_backoff: general::Backoff,
 
     busy: HashMap<String, (String, tokio::task::JoinHandle<()>)>,
     done_tx: tokio::sync::mpsc::UnboundedSender<Done>,
@@ -104,6 +109,9 @@ impl Brain {
             sessions: Sessions::load(&dir),
             dir,
             runner,
+            home: home.to_path_buf(),
+            general_files: Vec::new(),
+            general_backoff: general::Backoff::default(),
             busy: HashMap::new(),
             done_tx,
             done_rx: Some(done_rx),
@@ -154,6 +162,10 @@ impl Brain {
                     }
                     continue;
                 }
+                if ev.key == general::KEY {
+                    self.put_back_general("the gateway stopped", ev.attempt);
+                    continue;
+                }
                 super::activity::log(
                     &self.dir,
                     "recovered",
@@ -169,6 +181,87 @@ impl Brain {
     pub fn step(&mut self, now: i64) {
         self.settings = Settings::load(&self.dir);
         self.dispatch(now);
+        self.run_general(now);
+    }
+
+    /// Give General a turn when something waits for it and nobody has it open.
+    fn run_general(&mut self, now: i64) {
+        if super::paused(&self.dir)
+            || self.busy.contains_key(general::KEY)
+            || self.busy.len() >= self.settings.max_turns.max(1)
+            || !self.general_backoff.ready(now)
+        {
+            return;
+        }
+        let Some(id) = general::session(&self.home) else {
+            return;
+        };
+        let waiting = general::waiting(&self.home, &id);
+        if waiting.files.is_empty() || general::is_open(&self.home, &id) {
+            return;
+        }
+        self.general_files = waiting.files;
+        let event = general::event(waiting.attempt);
+        self.start_turn(general::KEY, vec![(PathBuf::new(), event)], now);
+    }
+
+    fn put_back_general(&self, why: &str, attempt: u32) {
+        let Some(id) = general::session(&self.home) else {
+            return;
+        };
+        let put = general::put_back(&self.home, &id, &excerpt(why, 200), attempt);
+        super::activity::log(
+            &self.dir,
+            if put.is_ok() {
+                "recovered"
+            } else {
+                "abandoned"
+            },
+            serde_json::json!({"key": general::KEY, "attempt": attempt}),
+        );
+    }
+
+    /// General keeps its own transcript, so the result is already where it
+    /// belongs. It also goes to the owner's chat app when one is configured.
+    fn finish_general(&mut self, done: &Done) {
+        let now = crate::cron::now_secs();
+        let taken = std::mem::take(&mut self.general_files);
+        let Some(err) = &done.outcome.error else {
+            self.general_backoff.worked();
+            if !self.settings.owners.is_empty() {
+                deliver::decide(
+                    &self.dir,
+                    &self.settings,
+                    general::KEY,
+                    Kind::Trigger,
+                    None,
+                    None,
+                    &done.outcome.text,
+                );
+            }
+            return;
+        };
+        self.general_backoff.failed(now);
+        if taken.iter().any(|p| p.exists()) {
+            return;
+        }
+        let record = self.dir.join("running").join(format!("{}.json", done.turn));
+        let attempt = std::fs::read(record)
+            .ok()
+            .and_then(|b| serde_json::from_slice::<Running>(&b).ok())
+            .and_then(|r| r.events.first().map(|e| e.attempt))
+            .unwrap_or(0)
+            + 1;
+        if attempt > MAX_RECOVERY {
+            super::activity::log(
+                &self.dir,
+                "abandoned",
+                serde_json::json!({"key": general::KEY, "attempts": attempt - 1,
+                    "text": excerpt(err, 200)}),
+            );
+            return;
+        }
+        self.put_back_general(err, attempt);
     }
 
     fn dispatch(&mut self, now: i64) {
@@ -213,9 +306,12 @@ impl Brain {
             log::warn!("gateway: cannot write admission record, turn not started: {e:#}");
             return;
         }
-        for (path, _) in &batch {
+        for (path, _) in batch.iter().filter(|(p, _)| !p.as_os_str().is_empty()) {
             let _ = std::fs::remove_file(path);
         }
+        let general = (key == general::KEY)
+            .then(|| general::session(&self.home))
+            .flatten();
         let kind = turn_kind(&events);
 
         let route = events.iter().rev().find_map(|e| e.route.clone());
@@ -229,16 +325,18 @@ impl Brain {
         let request = TurnRequest {
             key: key.to_string(),
 
-            session_id: (!kind.autonomous())
-                .then(|| self.sessions.session_id(key))
-                .flatten(),
+            session_id: match &general {
+                Some(id) => Some(id.clone()),
+                None if kind.autonomous() => None,
+                None => self.sessions.session_id(key),
+            },
             prompt: compose_prompt(&events, now),
             route: route.clone().or_else(|| self.sessions.last_route(key)),
             kind,
-            cwd: self
-                .settings
-                .workdir
-                .clone()
+            cwd: general
+                .as_deref()
+                .and_then(|id| general::cwd(&self.home, id))
+                .or_else(|| self.settings.workdir.clone())
                 .or_else(dirs_home)
                 .unwrap_or_else(|| PathBuf::from("/")),
             timeout: Duration::from_secs(self.settings.turn_timeout_secs.max(30)),
@@ -291,7 +389,9 @@ impl Brain {
                     serde_json::json!({"key": done.key, "turn": done.turn,
                         "kind": done.kind.as_str(), "error": excerpt(err, 400)}),
                 );
-                if !done.kind.autonomous() {
+                if done.key == general::KEY {
+                    self.finish_general(&done);
+                } else if !done.kind.autonomous() {
                     let text = format!("⚠ I couldn't finish that: {}", excerpt(err, 400));
                     deliver::decide(
                         &self.dir,
@@ -311,15 +411,19 @@ impl Brain {
                     serde_json::json!({"key": done.key, "turn": done.turn,
                         "kind": done.kind.as_str(), "chars": done.outcome.text.len()}),
                 );
-                deliver::decide(
-                    &self.dir,
-                    &self.settings,
-                    &done.key,
-                    done.kind,
-                    done.route.clone(),
-                    last,
-                    &done.outcome.text,
-                );
+                if done.key == general::KEY {
+                    self.finish_general(&done);
+                } else {
+                    deliver::decide(
+                        &self.dir,
+                        &self.settings,
+                        &done.key,
+                        done.kind,
+                        done.route.clone(),
+                        last,
+                        &done.outcome.text,
+                    );
+                }
             }
         }
         let _ = std::fs::remove_file(self.dir.join("running").join(format!("{}.json", done.turn)));
