@@ -46,6 +46,11 @@ pub fn decide(
     let route = route
         .or(last_route)
         .or_else(|| settings.owners.first().cloned());
+    // With no chat to answer in, the reply only waits in `gray gateway inbox`.
+    // A connected phone is told about it too.
+    if route.is_none() {
+        super::phone::mirror(dir, key, kind, text);
+    }
     let intent = Intent::new(key, kind, route, text);
     if let Err(e) = super::outbox::enqueue(dir, &intent) {
         log::warn!("gateway: cannot enqueue delivery for {key}: {e:#}");

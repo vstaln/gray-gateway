@@ -859,6 +859,7 @@ dependencies = [
  "qrcode",
  "regex",
  "reqwest",
+ "ring",
  "rusqlite",
  "rust_decimal",
  "rustls",

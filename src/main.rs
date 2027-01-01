@@ -209,6 +209,9 @@ pub enum GatewayCmd {
     #[command(flatten)]
     Agent(gateway::cli::AgentCmd),
 
+    #[command(subcommand, about = "Sealed alerts to your phone")]
+    Phone(gateway::phone::PhoneCmd),
+
     #[command(subcommand, about = "Manage scheduled jobs (what `gray cron` runs)")]
     Cron(CronCmd),
 
