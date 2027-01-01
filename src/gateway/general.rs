@@ -12,9 +12,9 @@ use std::path::{Path, PathBuf};
 
 pub const KEY: &str = "general";
 
-const PROMPT: &str = "General is not open in a window, so this turn runs in the background. \
+const PROMPT: &str = "This chat is not open in a window, so this turn runs in the background. \
      Handle what arrived above and leave the result here: the owner reads it when they open \
-     General.";
+     the chat.";
 
 const RETRY_FIRST_SECS: i64 = 60;
 const RETRY_MAX_SECS: i64 = 1800;
@@ -31,7 +31,7 @@ fn transcript(home: &Path, id: &str) -> PathBuf {
     home.join("sessions").join(format!("{id}.jsonl"))
 }
 
-/// The folder General was started in, if it is still there.
+/// The folder the chat was started in, if it is still there.
 pub fn cwd(home: &Path, id: &str) -> Option<PathBuf> {
     let file = std::fs::File::open(transcript(home, id)).ok()?;
     let mut line = String::new();
@@ -44,7 +44,7 @@ pub fn is_open(home: &Path, id: &str) -> bool {
     crate::session::open_lock_held(&home.join("sessions"), id)
 }
 
-/// What waits in General's inbox and is due.
+/// What waits in the chat's inbox and is due.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Waiting {
     pub files: Vec<PathBuf>,
@@ -73,7 +73,7 @@ pub fn waiting(home: &Path, id: &str) -> Waiting {
     out
 }
 
-/// Leave something in General's inbox. Whoever has the chat reads it: an open
+/// Leave something in the chat's inbox. Whoever has the chat reads it: an open
 /// window at once, the daemon otherwise.
 pub fn post(home: &Path, id: &str, card: &str, prompt: &str, attempt: u32) -> anyhow::Result<()> {
     let dir = crate::cron_serve::session_inbox(home, id)
@@ -85,7 +85,7 @@ pub fn post(home: &Path, id: &str, card: &str, prompt: &str, attempt: u32) -> an
 /// Put back work that a turn took from the inbox and did not finish.
 pub fn put_back(home: &Path, id: &str, why: &str, attempt: u32) -> anyhow::Result<()> {
     let prompt = format!(
-        "The last background turn in General stopped before it finished ({why}). Check \
+        "The last background turn in this chat stopped before it finished ({why}). Check \
          what was already done before redoing anything, then finish it."
     );
     post(
@@ -97,8 +97,8 @@ pub fn put_back(home: &Path, id: &str, why: &str, attempt: u32) -> anyhow::Resul
     )
 }
 
-pub fn event(attempt: u32) -> super::event::Event {
-    let mut ev = super::event::Event::new(super::event::Kind::System, KEY, PROMPT, None);
+pub fn event(key: &str, attempt: u32) -> super::event::Event {
+    let mut ev = super::event::Event::new(super::event::Kind::System, key, PROMPT, None);
     ev.attempt = attempt;
     ev
 }

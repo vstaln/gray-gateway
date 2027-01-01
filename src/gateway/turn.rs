@@ -28,6 +28,9 @@ pub struct TurnRequest {
     pub timeout: Duration,
 
     pub running: Option<PathBuf>,
+
+    /// What a standing chat asks for; empty for every other turn.
+    pub chat: super::standing::Chat,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -62,6 +65,15 @@ impl TurnRunner for ChildRunner {
             .arg("200");
         if let Some(sid) = req.session_id.as_deref() {
             cmd.arg("--session").arg(sid);
+        }
+        if let Some(provider) = &req.chat.provider {
+            cmd.arg("--provider").arg(provider);
+        }
+        if let Some(model) = &req.chat.model {
+            cmd.arg("--model").arg(model);
+        }
+        if let Some(effort) = &req.chat.effort {
+            cmd.env("GRAY_THINKING_EFFORT", effort);
         }
         cmd.current_dir(&req.cwd)
             .stdin(std::process::Stdio::null())

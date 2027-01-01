@@ -11,6 +11,7 @@ pub mod service;
 pub mod sessions;
 pub mod settings;
 pub mod socket;
+pub mod standing;
 pub mod state;
 pub mod turn;
 
@@ -484,3 +485,5 @@ pub(crate) fn report(home: &Path) -> (bool, Vec<String>) {
 
 #[cfg(test)]
 mod general_tests;
+#[cfg(test)]
+mod standing_tests;

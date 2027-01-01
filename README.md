@@ -26,8 +26,15 @@ General is the chat the desktop app names in `$GRAY_HOME/main-chat.json`. Work
 meant for it waits in its session inbox, which only a process that has the chat
 open reads. While no window or terminal has General open, the daemon gives it a
 background turn in the same session, so a wake set there runs on time and the
-answer is in the chat when you open it. Other chats still wait until they are
+answer is in the chat when you open it. Ordinary chats still wait until they are
 opened.
+
+A plugin can have its own chats kept going the same way, with
+`gray sessions keep <SESSION_ID>` (Gray's `docs/plugins.md`, Standing chats).
+Each runs with the provider, model and effort set there, waits while it is
+paused, and retries on its own, so one that keeps failing holds up no other.
+They leave one of the gateway's turns (`max_turns`, 2 by default) free for
+your messages. `gray gateway activity` lists them under `standing:<SESSION_ID>`.
 
 A turn that fails or is cut short goes back to General with a note to check what
 was done, up to three times, a minute or more apart. `gray gateway wake TEXT` goes to
